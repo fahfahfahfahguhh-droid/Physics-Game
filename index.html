@@ -696,6 +696,15 @@
                         </div>
                     </div>
 
+                    <div class="group-title">🤖 Robots & Mechs</div>
+                    <div class="spawn-card" onclick="spawnObject3D('bumblebee')">
+                        <div class="spawn-icon">🤖</div>
+                        <div class="spawn-info">
+                            <span class="spawn-name">Bumblebee Transformer</span>
+                            <span class="spawn-details">1800 kg • V2Fun GLB model, armored humanoid stance</span>
+                        </div>
+                    </div>
+
                     <div class="group-title">🏎️ Engine Vehicles & Aircrafts</div>
                     <div class="spawn-card" onclick="spawnObject3D('f1car')">
                         <div class="spawn-icon">🏎️</div>
@@ -1311,7 +1320,8 @@
             { id: 'submarine', script: 'assets/model_submarine.js' },
             { id: 'hotair', script: 'assets/model_hotair.js' },
             { id: 'f1car', script: 'assets/model_f1car.js' },
-            { id: 'sportscar', script: 'assets/model_sportscar.js' }
+            { id: 'sportscar', script: 'assets/model_sportscar.js' },
+            { id: 'bumblebee', script: 'assets/model_bumblebee.js' }
         ];
 
         function loadModelScripts() {
@@ -1338,7 +1348,7 @@
             const gltfLoader = new THREE.GLTFLoader();
             const binaryString = atob(b64Data);
 
-            if (id === 'f1car' || id === 'bird' || id === 'sportscar') {
+            if (id === 'f1car' || id === 'bird' || id === 'sportscar' || id === 'bumblebee') {
                 const len = binaryString.length;
                 const bytes = new Uint8Array(len);
                 for (let i = 0; i < len; i++) {
@@ -1480,6 +1490,8 @@
         let flickVelocity = new THREE.Vector3();
 
         // 2D Plotter variables
+        const chartCanvas = document.getElementById('chart-canvas');
+        const chartCtx = chartCanvas.getContext('2d');
         let chartType = 'velocity';
         let chartHistory = [];
         let totalSimTime = 0;
@@ -3478,6 +3490,76 @@
                         if (armL) armL.rotation.z = 0.2;
                         if (armR) armR.rotation.z = -0.2;
                     }
+                }
+            },
+            bumblebee: {
+                name: 'Bumblebee Transformer',
+                mass: 1800.0,
+                volume: 1.4,
+                radius: 1.1,
+                dragCoeff: 0.90,
+                elasticity: 0.18,
+                color: 0xfacc15,
+                buildGeometry: () => {
+                    if (LOADED_MODELS['bumblebee']) {
+                        return LOADED_MODELS['bumblebee'].clone();
+                    }
+
+                    const group = new THREE.Group();
+                    const yellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.65 });
+                    const darkMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.45, metalness: 0.8 });
+                    const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.1, metalness: 0.2 });
+
+                    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.35), yellowMat);
+                    torso.position.y = 0.7;
+                    torso.castShadow = true;
+                    group.add(torso);
+
+                    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.08), glassMat);
+                    chest.position.set(0, 0.82, -0.22);
+                    group.add(chest);
+
+                    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.28), yellowMat);
+                    head.position.y = 1.28;
+                    head.castShadow = true;
+                    group.add(head);
+
+                    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.04, 0.03), glassMat);
+                    visor.position.set(0, 1.3, -0.16);
+                    group.add(visor);
+
+                    const shoulderGeo = new THREE.BoxGeometry(0.32, 0.25, 0.32);
+                    const armGeo = new THREE.BoxGeometry(0.2, 0.65, 0.22);
+                    const legGeo = new THREE.BoxGeometry(0.24, 0.75, 0.26);
+
+                    [-1, 1].forEach(side => {
+                        const shoulder = new THREE.Mesh(shoulderGeo, yellowMat);
+                        shoulder.position.set(side * 0.55, 0.92, 0);
+                        shoulder.castShadow = true;
+                        group.add(shoulder);
+
+                        const arm = new THREE.Mesh(armGeo, darkMat);
+                        arm.position.set(side * 0.62, 0.42, 0);
+                        arm.castShadow = true;
+                        group.add(arm);
+
+                        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.24), yellowMat);
+                        hand.position.set(side * 0.62, 0.02, 0);
+                        hand.castShadow = true;
+                        group.add(hand);
+
+                        const leg = new THREE.Mesh(legGeo, yellowMat);
+                        leg.position.set(side * 0.2, -0.08, 0);
+                        leg.castShadow = true;
+                        group.add(leg);
+
+                        const foot = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.18, 0.42), darkMat);
+                        foot.position.set(side * 0.2, -0.55, -0.08);
+                        foot.castShadow = true;
+                        group.add(foot);
+                    });
+
+                    return group;
                 }
             }
         };
