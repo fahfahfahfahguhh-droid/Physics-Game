@@ -502,7 +502,7 @@
                 <span style="font-size: 1.2rem;">🖐️</span>
             </div>
             <p style="font-size: 0.8rem; line-height: 1.4; color: var(--text-muted);">
-                👉 <strong>Double-Tap/Double-Click</strong>: Spawns and builds your selected block shape. Double-tap empty space or existing blocks to stack them!
+                👉 <strong>Tap/Click</strong>: Spawns and builds your selected block shape. Tap empty space or existing blocks to stack them!
             </p>
             <p style="font-size: 0.8rem; line-height: 1.4; color: var(--text-muted);">
                 👉 <strong>Tap/Click & Slide (Drag)</strong>: Touch/click and slide anywhere on a block to pick it up, lift, and move it instantly.
@@ -1118,8 +1118,10 @@
         const raycaster = new THREE.Raycaster();
         const mouse = new THREE.Vector2();
         const dragPlane = new THREE.Plane();
+        const buildPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
         const planeNormal = new THREE.Vector3();
         const planeIntersection = new THREE.Vector3();
+        const buildPlaneIntersection = new THREE.Vector3();
         const lastInteractionPoint = new THREE.Vector3();
 
         // Dragging and Touchpad thresholds helpers
@@ -1541,6 +1543,38 @@
             isGhostVisible = false;
         }
 
+        function positionGhostPreview(point, normal) {
+            const temp = BLOCK_TEMPLATES[selectedToolType];
+            if (!temp) return false;
+
+            // Align block preview
+            ghostMesh.position.copy(point);
+
+            // Offset along hit normal so it sits flush on top of the placement surface.
+            const offset = (Math.abs(normal.x) * temp.width / 2)
+                + (Math.abs(normal.y) * temp.height / 2)
+                + (Math.abs(normal.z) * temp.depth / 2);
+            ghostMesh.position.addScaledVector(normal, offset);
+
+            // Snap positions slightly for cleaner building
+            ghostMesh.position.x = Math.round(ghostMesh.position.x * 4) / 4;
+            ghostMesh.position.z = Math.round(ghostMesh.position.z * 4) / 4;
+            if (normal.y > 0.8) {
+                // Snapping flat surfaces
+                ghostMesh.position.y = Math.round(ghostMesh.position.y * 20) / 20;
+            }
+
+            // Bound checks
+            const limitX = 8.0 - temp.width/2;
+            const limitZ = 8.0 - temp.depth/2;
+            ghostMesh.position.x = Math.max(-limitX, Math.min(limitX, ghostMesh.position.x));
+            ghostMesh.position.y = Math.max(temp.height/2, ghostMesh.position.y);
+            ghostMesh.position.z = Math.max(-limitZ, Math.min(limitZ, ghostMesh.position.z));
+
+            ghostMesh.visible = true;
+            return true;
+        }
+
         function updateGhostPreview(e) {
             if (!isGhostVisible || !ghostMesh) return;
 
@@ -1550,43 +1584,24 @@
 
             raycaster.setFromCamera(mouse, camera);
 
-            // Raycast against the ground or other blocks
+            // Existing blocks win first so stacking remains precise.
             const blocks = activeObjects3D.map(o => o.mesh);
-            blocks.push(ground);
+            let hit = raycaster.intersectObjects(blocks, true)[0];
 
-            const intersects = raycaster.intersectObjects(blocks, true);
-
-            if (intersects.length > 0) {
-                const hit = intersects[0];
+            if (hit) {
                 const pt = hit.point;
                 const normal = hit.face.normal.clone();
                 normal.transformDirection(hit.object.matrixWorld); // world coordinates normal
 
-                const temp = BLOCK_TEMPLATES[selectedToolType];
-                
-                // Align block preview
-                ghostMesh.position.copy(pt);
-                
-                // Offset along hit normal so it sits flush on top of normal
-                const offset = (normal.x * temp.width / 2) + (normal.y * temp.height / 2) + (normal.z * temp.depth / 2);
-                ghostMesh.position.addScaledVector(normal, offset);
+                positionGhostPreview(pt, normal);
+            } else if ((hit = raycaster.intersectObject(ground, false)[0])) {
+                const pt = hit.point;
+                const normal = hit.face.normal.clone();
+                normal.transformDirection(hit.object.matrixWorld); // world coordinates normal
 
-                // Snap positions slightly for cleaner building
-                ghostMesh.position.x = Math.round(ghostMesh.position.x * 4) / 4;
-                ghostMesh.position.z = Math.round(ghostMesh.position.z * 4) / 4;
-                if (normal.y > 0.8) {
-                    // Snapping flat surfaces
-                    ghostMesh.position.y = Math.round(ghostMesh.position.y * 20) / 20;
-                }
-
-                // Bound checks
-                const limitX = 8.0 - temp.width/2;
-                const limitZ = 8.0 - temp.depth/2;
-                ghostMesh.position.x = Math.max(-limitX, Math.min(limitX, ghostMesh.position.x));
-                ghostMesh.position.y = Math.max(temp.height/2, ghostMesh.position.y);
-                ghostMesh.position.z = Math.max(-limitZ, Math.min(limitZ, ghostMesh.position.z));
-
-                ghostMesh.visible = true;
+                positionGhostPreview(pt, normal);
+            } else if (raycaster.ray.intersectPlane(buildPlane, buildPlaneIntersection)) {
+                positionGhostPreview(buildPlaneIntersection, buildPlane.normal);
             } else {
                 ghostMesh.visible = false;
             }
@@ -1633,48 +1648,32 @@
             }
         }
 
-        // Track double-tap/double-click details for touchpad users
-        let lastMouseDownTime = 0;
-        let lastMouseDownX = 0;
-        let lastMouseDownY = 0;
+        // Track click placement separately from drag gestures.
+        let pendingPlacementClick = false;
+        let placementStartMouseX = 0;
+        let placementStartMouseY = 0;
+        let activePointerId = null;
 
-        // Touchpad friendly gesture handling: Click down triggers potential drag.
-        function onDocumentMouseDown(e) {
+        // Pointer events provide one consistent path for mouse, touchpad, pen, and touch.
+        function onDocumentPointerDown(e) {
             if (gamePhase === 'evaluation') return;
+            if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
 
             const clientX = e.clientX;
             const clientY = e.clientY;
+            activePointerId = e.pointerId;
+            renderer.domElement.setPointerCapture(e.pointerId);
 
             // Update ghost preview to the current click/tap coordinate first!
             // Critical for touch/touchpads where mousemove might not have fired yet.
             if (selectedToolType !== 'pointer') {
                 updateGhostPreview(e);
+                pendingPlacementClick = !!(ghostMesh && ghostMesh.visible);
+                placementStartMouseX = clientX;
+                placementStartMouseY = clientY;
+            } else {
+                pendingPlacementClick = false;
             }
-
-            const now = Date.now();
-            const timeDiff = now - lastMouseDownTime;
-            const dist = Math.hypot(clientX - lastMouseDownX, clientY - lastMouseDownY);
-
-            // Double tap/double click detection: 450ms window, 50px radius (very generous for touchpads/touch screens)
-            if (timeDiff < 450 && dist < 50) {
-                if (selectedToolType !== 'pointer' && ghostMesh && ghostMesh.visible) {
-                    e.preventDefault();
-                    spawnBlock3D(selectedToolType, ghostMesh.position);
-                    updateGhostPreview(e);
-                    
-                    // Reset tap details and state to prevent immediate drag starting on the new block
-                    lastMouseDownTime = 0;
-                    isMouseDown = false;
-                    potentialDragObject = null;
-                    isDraggingActive = false;
-                    controls.enabled = true;
-                    return;
-                }
-            }
-
-            lastMouseDownTime = now;
-            lastMouseDownX = clientX;
-            lastMouseDownY = clientY;
 
             const rect = renderer.domElement.getBoundingClientRect();
             mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -1721,7 +1720,9 @@
             }
         }
 
-        function onDocumentMouseMove(e) {
+        function onDocumentPointerMove(e) {
+            if (!e.isPrimary) return;
+
             // Update preview ghost position when not dragging
             if (selectedToolType !== 'pointer' && !isMouseDown) {
                 updateGhostPreview(e);
@@ -1762,10 +1763,15 @@
             }
         }
 
-        function onDocumentMouseUp(e) {
+        function resetPointerInteraction() {
+            if (activePointerId !== null && renderer.domElement.hasPointerCapture(activePointerId)) {
+                renderer.domElement.releasePointerCapture(activePointerId);
+            }
+
+            activePointerId = null;
             isMouseDown = false;
-            
-            // Clean up dragging states
+            pendingPlacementClick = false;
+
             if (draggedObject3D) {
                 draggedObject3D.isDragging = false;
                 draggedObject3D = null;
@@ -1775,48 +1781,36 @@
             controls.enabled = true;
         }
 
-        // Touch handlers that simulate mouse events
-        function onDocumentTouchStart(e) {
-            if (e.touches.length === 1) {
-                const touch = e.touches[0];
-                const simulatedEvent = {
-                    clientX: touch.clientX,
-                    clientY: touch.clientY,
-                    preventDefault: () => e.preventDefault()
-                };
-                onDocumentMouseDown(simulatedEvent);
+        function onDocumentPointerUp(e) {
+            if (e.pointerId !== activePointerId) return;
+
+            const shouldPlaceBlock = pendingPlacementClick
+                && selectedToolType !== 'pointer'
+                && !isDraggingActive
+                && Math.hypot(e.clientX - placementStartMouseX, e.clientY - placementStartMouseY) <= 6;
+
+            if (shouldPlaceBlock) {
+                updateGhostPreview(e);
+                if (ghostMesh && ghostMesh.visible) {
+                    e.preventDefault();
+                    spawnBlock3D(selectedToolType, ghostMesh.position);
+                    updateGhostPreview(e);
+                }
             }
+
+            resetPointerInteraction();
         }
 
-        function onDocumentTouchMove(e) {
-            if (e.touches.length === 1) {
-                const touch = e.touches[0];
-                const simulatedEvent = {
-                    clientX: touch.clientX,
-                    clientY: touch.clientY,
-                    preventDefault: () => e.preventDefault()
-                };
-                onDocumentMouseMove(simulatedEvent);
-            }
-        }
-
-        function onDocumentTouchEnd(e) {
-            const touch = e.changedTouches[0];
-            const simulatedEvent = {
-                clientX: touch ? touch.clientX : 0,
-                clientY: touch ? touch.clientY : 0,
-                preventDefault: () => e.preventDefault()
-            };
-            onDocumentMouseUp(simulatedEvent);
+        function onDocumentPointerCancel(e) {
+            if (e.pointerId !== activePointerId) return;
+            resetPointerInteraction();
         }
 
         // Add listeners
-        container3d.addEventListener('mousedown', onDocumentMouseDown);
-        container3d.addEventListener('mousemove', onDocumentMouseMove);
-        window.addEventListener('mouseup', onDocumentMouseUp);
-        container3d.addEventListener('touchstart', onDocumentTouchStart, { passive: false });
-        container3d.addEventListener('touchmove', onDocumentTouchMove, { passive: false });
-        window.addEventListener('touchend', onDocumentTouchEnd, { passive: false });
+        renderer.domElement.addEventListener('pointerdown', onDocumentPointerDown);
+        renderer.domElement.addEventListener('pointermove', onDocumentPointerMove);
+        renderer.domElement.addEventListener('pointerup', onDocumentPointerUp);
+        renderer.domElement.addEventListener('pointercancel', onDocumentPointerCancel);
         container3d.addEventListener('contextmenu', e => e.preventDefault()); // prevent right-click context menu
 
         // Core Build Phase Timer
